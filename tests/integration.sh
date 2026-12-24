@@ -236,7 +236,7 @@ trpc() { # procedure, password, curl options and base URL: the HTTP code
   printf '{"username":"tester","password":"%s"}' "$2" \
     | code -D "$W/headers" -H 'Content-Type: application/json' -d @- "${@:3:$#-3}" "${!#}$PREFIX/api/trpc/$1"
 }
-state() { body "$@$PREFIX/api/trpc/auth.authStatus" | grep -oE '"(userExists|signupAllowed|isLoggedIn)":[a-z]+' | tr -d '"' | tr '\n' ' '; }
+state() { body "$1$PREFIX/api/trpc/auth.authStatus" | grep -oE '"(userExists|signupAllowed|isLoggedIn)":[a-z]+' | tr -d '"' | tr '\n' ' '; }
 port_url="http://127.0.0.1:$PORT"
 check "no account yet" "userExists:false signupAllowed:true isLoggedIn:false " "$(state "$port_url")"
 check "settings refused without an account" 401 "$(code "$port_url$PREFIX/api/trpc/settings.get")"
