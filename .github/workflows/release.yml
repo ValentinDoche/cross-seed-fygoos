@@ -1,0 +1,206 @@
+name: Release
+
+# Push a tag v<manifest version> (e.g. v1.2.3-1) to build, test and publish
+# the package. Nothing is released unless every check passes, including the
+# install and the upgrade on a real FygoOS.
+on:
+  push:
+    tags: ["v*"]
+  # Started on a tag by the automatic gateway-fygoos update.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FNPACK_URL: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+  FNPACK_SHA256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
+  TEST_FPK: dist/cross-seed.fpk
+  # Digest of the multi-architecture index, valid for x86-64 and ARM64. To refresh it,
+  # take the "Digest:" on top of `docker buildx imagetools inspect debian:12`.
+  # The same image is in test.yml.
+  DEBIAN_IMAGE: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Tag matches the manifest version
+        run: |
+          version="$(sed -n 's/^version=//p' package/manifest)"
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME, manifest version $version"; exit 1; }
+
+      - name: Lint
+        run: |
+          if grep -rlI $'\r' package build.sh tests; then echo "CRLF line endings found"; exit 1; fi
+          shellcheck -S error package/cmd/* build.sh tests/*.sh
+          for f in package/wizard/* package/config/* package/app/ui/config; do
+            python -I -m json.tool "$f" > /dev/null || { echo "Invalid JSON: $f"; exit 1; }
+          done
+          if ls src/*.go > /dev/null 2>&1; then (cd src && go vet ./...); fi
+
+      - name: Install fnpack
+        run: |
+          curl -fsSL "$FNPACK_URL" -o fnpack
+          echo "$FNPACK_SHA256  fnpack" | sha256sum -c -
+          sudo install -m 0755 fnpack /usr/local/bin/fnpack
+
+      - name: Build
+        run: FNPACK=/usr/local/bin/fnpack bash build.sh
+
+      # On Debian 12, the system of FygoOS: the runner's newer glibc hides programs
+      # that do not start on the NAS. --init: a real init reaps the stopped processes,
+      # a zombie would look like a process still running. Not as root: FygoOS runs
+      # the app as its own user. Keep the same command in test-arm64
+      # and in test.yml.
+      - name: Integration test (Debian 12)
+        run: |
+          for i in 1 2 3; do docker pull -q "$DEBIAN_IMAGE" && break; [ "$i" -lt 3 ] || exit 1; sleep 10; done
+          docker run --rm --init -e GITHUB_ACTIONS -v "$PWD:/repo:ro" -w /repo "$DEBIAN_IMAGE" bash -ec '
+            apt-get -qq -o Acquire::Retries=3 update
+            apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends curl hostname iproute2 > /dev/null
+            export HOME=/tmp
+            exec setpriv --reuid=nobody --regid=nogroup --clear-groups bash tests/integration.sh "$1"
+          ' _ "$TEST_FPK"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*.fpk
+          if-no-files-found: error
+
+  # The same package on a real ARM64 machine.
+  test-arm64:
+    needs: test
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      - name: Integration test (Debian 12, same command as in test)
+        run: |
+          for i in 1 2 3; do docker pull -q "$DEBIAN_IMAGE" && break; [ "$i" -lt 3 ] || exit 1; sleep 10; done
+          docker run --rm --init -e GITHUB_ACTIONS -v "$PWD:/repo:ro" -w /repo "$DEBIAN_IMAGE" bash -ec '
+            apt-get -qq -o Acquire::Retries=3 update
+            apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends curl hostname iproute2 > /dev/null
+            export HOME=/tmp
+            exec setpriv --reuid=nobody --regid=nogroup --clear-groups bash tests/integration.sh "$1"
+          ' _ "$TEST_FPK"
+
+  # Install, upgrade and open it on a real FygoOS, in a throwaway VM.
+  test-fygoos:
+    needs: test
+    uses: ValentinDoche/ci-fygoos/.github/workflows/fygoos-test.yml@main
+
+  release:
+    needs: [test, test-arm64, test-fygoos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+
+      # The section of this version in CHANGELOG.md, checked by the FygoOS test.
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .notes
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          get() { sed -n "s/^$1=//p" package/manifest; }
+          (cd dist && sha256sum -- *.fpk > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/*.fpk dist/SHA256SUMS \
+            --title "$(get display_name) ${GITHUB_REF_NAME#v}" --notes-file .notes/release-notes.md --verify-tag
+
+  # The README images of this version, taken on FygoOS by the test.
+  screenshots:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ValentinDoche/ci-fygoos
+          path: .fygoos
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fygoos-screens
+          path: .screens
+
+      - name: Update the images of the README
+        run: |
+          python3 .fygoos/tests/vm/readme_images.py .screens/readme "${GITHUB_REF_NAME#v}"
+          git add README.md
+          [ ! -d docs/screenshots ] || git add -A docs/screenshots
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Screenshots of ${GITHUB_REF_NAME#v}"
+          # The gateway-fygoos update pushes to the same branch.
+          for try in 1 2 3; do
+            if git pull -q --rebase && git push; then exit 0; fi
+            echo "Push failed (try $try of 3)."
+            git rebase --abort 2> /dev/null || true
+            sleep 5
+          done
+          exit 1
+
+  failed:
+    needs: [test, test-arm64, test-fygoos, release, screenshots]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Tell the owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+        run: |
+          # Only the screenshots come after the release.
+          if [ "$RELEASE_RESULT" = success ]; then
+            export title="Release $GITHUB_REF_NAME published, screenshots failed"
+          else
+            export title="Release $GITHUB_REF_NAME failed"
+          fi
+          body="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          # The search is approximate, so the title is compared again. If it
+          # fails, a second issue is better than none.
+          issue=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq 'map(select(.title == env.title)) | .[0].number // empty') || issue=""
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body"
+          fi

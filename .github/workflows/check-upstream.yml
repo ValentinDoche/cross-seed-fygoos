@@ -1,0 +1,94 @@
+name: Check cross-seed updates
+
+on:
+  schedule:
+    # Every 8 hours from midnight Paris time (UTC+1; 01:00, 09:00, 17:00 in summer).
+    - cron: "0 23,7,15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  cross-seed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A newer stable release first. Else, only while a pre-release is pinned, a
+      # newer pre-release of the same major version. An older major version (v6
+      # is still updated) is never newer.
+      - name: Compare with the cross-seed releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          current="$(sed -nE "s/^CROSS_SEED_VERSION=[\"']?v?([^\"' #]+).*/v\1/p" build.sh)"
+          format='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          [[ "$current" =~ $format ]] || { echo "::error::No valid CROSS_SEED_VERSION in build.sh: '$current'"; exit 1; }
+
+          releases="$(gh api 'repos/cross-seed/cross-seed/releases?per_page=100' --jq '.[] | select(.draft | not) | .tag_name' | { grep -E "$format" || true; })"
+          [ -n "$releases" ] || { echo "::error::No cross-seed release found"; exit 1; }
+
+          # The releases of the input that are newer than the pinned one, in order.
+          # sort -V puts "~" before the end of the text: v7.0.0~34 < v7.0.0.
+          newer() {
+            { cat; echo "$current"; } | sed 's/-/~/' | sort -uV | sed "0,/^$(sed 's/-/~/; s/\./\\./g' <<< "$current")\$/d" | sed 's/~/-/'
+          }
+          latest="$({ grep -v -- - <<< "$releases" || true; } | newer | tail -n 1)"
+          if [ -z "$latest" ] && [[ "$current" == *-* ]]; then
+            latest="$({ grep -E "^${current%%.*}\..*-" <<< "$releases" || true; } | newer | tail -n 1)"
+          fi
+          echo "Pinned: $current, newer: ${latest:-none}"
+          [ -n "$latest" ] || exit 0
+
+          title="cross-seed $latest is available"
+          # The search is approximate, so the title is compared again. If it fails,
+          # the step stops: the next check is in 8 hours.
+          titles="$(gh issue list --state all --limit 100 --search "\"$title\" in:title" --json title --jq '.[].title')"
+          if grep -qxF "$title" <<< "$titles"; then
+            echo "Issue already exists: $title"
+            exit 0
+          fi
+
+          # The issue is assigned to the owner, so GitHub emails them.
+          gh issue create --title "$title" --assignee "$GITHUB_REPOSITORY_OWNER" --body "cross-seed $latest is out (pinned: $current).
+
+          Release notes: https://github.com/cross-seed/cross-seed/releases/tag/$latest
+          Changes: https://github.com/cross-seed/cross-seed/compare/$current...$latest
+
+          To update: set \`CROSS_SEED_VERSION\` in \`build.sh\` to \`${latest#v}\` with the SHA-256 of its Linux x64 and arm64 binaries, and \`version\` in \`package/manifest\` to the next revision of \`<x.y.z>-<r>\` (\`-1\` when \`<x.y.z>\` changes), with the upstream version in \`desc\` and \`changelog\`. Add the section to \`CHANGELOG.md\`, run \`./build.sh\` and \`tests/integration.sh\`, and push the tag \`v<version>\`: CI tests it on FygoOS and publishes it."
+
+  # A new gateway-fygoos tag is pinned by itself; only a security one is released alone.
+  gateway:
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    uses: ValentinDoche/ci-fygoos/.github/workflows/gateway-update.yml@main
+
+  failed:
+    needs: [cross-seed, gateway]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Tell the owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          export title="Update check failed"
+          # The check runs every 8 hours: one open issue is enough. The search is
+          # approximate, so the title is compared again. If it fails, a second
+          # issue is better than none.
+          issue=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq 'map(select(.title == env.title)) | .[0].number // empty') || issue=""
+          if [ -n "$issue" ]; then
+            echo "Issue #$issue is already open."
+            exit 0
+          fi
+          gh issue create --title "$title" --assignee "$GITHUB_REPOSITORY_OWNER" \
+            --body "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

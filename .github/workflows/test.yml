@@ -1,0 +1,83 @@
+name: Test
+
+# Checks of a change before it is merged: the code, then the package built and
+# run on x86-64. ARM64 and FygoOS itself are tested by the release workflow.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # Same version as in release.yml.
+  FNPACK_URL: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+  FNPACK_SHA256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
+  TEST_FPK: dist/cross-seed.fpk
+  # Digest of the multi-architecture index, valid for x86-64 and ARM64. To refresh it,
+  # take the "Digest:" on top of `docker buildx imagetools inspect debian:12`.
+  # The same image is in release.yml.
+  DEBIAN_IMAGE: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          check-latest: true
+          cache: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Vet
+        run: |
+          # Without Go code of our own, there is nothing to vet: go vet would fail.
+          if ls src/*.go > /dev/null 2>&1; then (cd src && go vet ./...); fi
+
+      - name: Known vulnerabilities
+        working-directory: src
+        run: |
+          # The gateway is the Go program we ship. "./..." fails without Go code of our own.
+          packages=(github.com/ValentinDoche/gateway-fygoos/cmd/gateway)
+          if ls ./*.go > /dev/null 2>&1; then packages+=(./...); fi
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 "${packages[@]}"
+
+      - name: Lint
+        run: |
+          if grep -rlI $'\r' package build.sh tests; then echo "CRLF line endings found"; exit 1; fi
+          shellcheck -S error package/cmd/* build.sh tests/*.sh
+          for f in package/wizard/* package/config/* package/app/ui/config; do
+            python -I -m json.tool "$f" > /dev/null || { echo "Invalid JSON: $f"; exit 1; }
+          done
+
+      - name: Install fnpack
+        run: |
+          curl -fsSL "$FNPACK_URL" -o fnpack
+          echo "$FNPACK_SHA256  fnpack" | sha256sum -c -
+          sudo install -m 0755 fnpack /usr/local/bin/fnpack
+
+      - name: Build
+        run: FNPACK=/usr/local/bin/fnpack bash build.sh
+
+      # On Debian 12, the system of FygoOS: the runner's newer glibc hides programs
+      # that do not start on the NAS. --init: a real init reaps the stopped processes,
+      # a zombie would look like a process still running. Not as root: FygoOS runs
+      # the app as its own user. Keep the same command in release.yml.
+      - name: Integration test (Debian 12)
+        run: |
+          for i in 1 2 3; do docker pull -q "$DEBIAN_IMAGE" && break; [ "$i" -lt 3 ] || exit 1; sleep 10; done
+          docker run --rm --init -e GITHUB_ACTIONS -v "$PWD:/repo:ro" -w /repo "$DEBIAN_IMAGE" bash -ec '
+            apt-get -qq -o Acquire::Retries=3 update
+            apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends curl hostname iproute2 > /dev/null
+            export HOME=/tmp
+            exec setpriv --reuid=nobody --regid=nogroup --clear-groups bash tests/integration.sh "$1"
+          ' _ "$TEST_FPK"
