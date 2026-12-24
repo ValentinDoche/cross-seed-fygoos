@@ -1,0 +1,24 @@
+[
+  {
+    "stepTitle": "Uninstall cross-seed",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_delete_data",
+        "label": "cross-seed data",
+        "helpText": "Deleting empties the whole cross-seed shared folder: account, settings, database, logs, saved torrents, and any file you added. Downloads in other folders are not affected.",
+        "initValue": "false",
+        "options": [
+          {
+            "label": "Keep it for a future reinstall",
+            "value": "false"
+          },
+          {
+            "label": "Delete it (cannot be undone)",
+            "value": "true"
+          }
+        ]
+      }
+    ]
+  }
+]

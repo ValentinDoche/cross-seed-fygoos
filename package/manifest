@@ -1,0 +1,16 @@
+appname=cross-seed
+version=7.0.0-1
+display_name=cross-seed
+desc=<p>Finds torrents on your other trackers that match the files you already have, and seeds them without downloading the data again.</p><p>This package contains a pre-release of cross-seed 7 (v7.0.0-34): expect bugs.</p><p><br><a href="https://github.com/ValentinDoche/cross-seed-fygoos">Package repository</a></p>
+source=thirdparty
+platform=all
+os_min_version=1.2.1010
+maintainer=cross-seed
+maintainer_url=https://www.cross-seed.org
+distributor=ValentinD
+desktop_uidir=ui
+desktop_applaunchname=cross-seed.main
+checkport=false
+ctl_stop=true
+disable_authorization_path=false
+changelog=cross-seed 7.0.0-34 (pre-release). Features: First release of the package for FygoOS.

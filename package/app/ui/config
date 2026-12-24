@@ -1,0 +1,15 @@
+{
+  ".url": {
+    "cross-seed.main": {
+      "title": "cross-seed",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/cross-seed",
+      "gatewaySocket": "app.sock",
+      "url": "/app/cross-seed/",
+      "allUsers": false,
+      "control": { "accessPerm": "readonly" }
+    }
+  }
+}

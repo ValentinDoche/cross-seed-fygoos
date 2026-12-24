@@ -1,0 +1,60 @@
+#!/bin/bash
+# Delete cross-seed's data (settings, database, logs, torrents) only if the user
+# asked to.
+. "$(dirname "$0")/common"
+
+# Tell the user, but let the uninstall go on: what FygoOS does with an error
+# code here is not known.
+report() {
+  printf '%s\n' "$1"
+  [ -n "${TRIM_TEMP_LOGFILE:-}" ] && printf '%s\n' "$1" >> "$TRIM_TEMP_LOGFILE"
+  return 0
+}
+
+# Is this resolved path a data folder of cross-seed? $1: var or share.
+# It must be inside a volume or an app's folder, never their root, and have the
+# name FygoOS gives it: a link "cross-seed" to a download folder is refused.
+deletable() {
+  case "$2" in
+    */@appcenter/*) return 1 ;; # the app itself (TRIM_APPDEST)
+  esac
+  case "$2" in
+    /vol[0-9]*/?*|/var/apps/?*/?*) ;; # tests/integration.sh rewrites this line
+    *) return 1 ;;
+  esac
+  case "$1:$2" in
+    share:*/cross-seed|var:*/cross-seed|var:*/cross-seed/var) return 0 ;;
+  esac
+  return 1
+}
+
+# Empty a folder. $1: var or share, $2: path. The path is resolved first: find
+# does not follow a symlink, and the checks must apply to the folder that is
+# really emptied. rm stays out of other disks mounted inside it.
+empty_dir() {
+  local real=""
+  # A relative or empty path would depend on the current folder.
+  case "$2" in /*) real="$(readlink -f -- "$2" 2>/dev/null)" ;; esac
+  if [ -z "$real" ] || [ ! -d "$real" ]; then
+    report "cross-seed data folder not found, nothing deleted there: ${2:-(empty path)}"
+  elif ! deletable "$1" "$real"; then
+    report "Not a cross-seed data folder, nothing deleted there: $real"
+  elif ! find "$real" -mindepth 1 -maxdepth 1 \
+    -exec rm -rf --one-file-system --preserve-root=all -- {} +; then
+    report "Some cross-seed data could not be deleted. Delete it in Files: $real"
+  fi
+}
+
+# A cross-seed still running would write in its data folder after the deletion.
+stop_one gateway
+stop_one cross-seed
+
+if [ "${wizard_delete_data:-false}" = "true" ]; then
+  empty_dir var "${TRIM_PKGVAR}"
+  if data="$(data_dir)"; then
+    empty_dir share "$data"
+  else
+    report "cross-seed shared folder not found, nothing deleted there. If it still exists, delete it in Files."
+  fi
+fi
+exit 0

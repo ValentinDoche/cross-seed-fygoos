@@ -1,0 +1,168 @@
+#!/bin/bash
+# cross-seed listens on localhost only; the gateway proxy serves the FygoOS window
+# (Unix socket) and the port from the settings.
+CROSS_SEED_PORT=42468
+SETTINGS="${TRIM_PKGVAR}/settings"
+
+# Show a message to the user and abort.
+fail() { echo "$1" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"; exit 1; }
+
+# One package for both architectures: the scripts pick the binaries of this NAS.
+arch() {
+  case "$(uname -m)" in
+    aarch64|arm64) echo arm64 ;;
+    x86_64|amd64)  echo amd64 ;;
+  esac
+}
+CROSS_SEED_BIN="${TRIM_APPDEST}/bin/cross-seed-$(arch)"
+GATEWAY_BIN="${TRIM_APPDEST}/bin/gateway-$(arch)"
+
+# Print the PIDs of a component, one per line: every process that runs our binary,
+# even if the file was replaced since (the kernel then adds " (deleted)" to its
+# path). No PID file: a lost one would let a second cross-seed start on the same
+# data, which cross-seed does not prevent.
+pid_of() {
+  local exe pids
+  case "$1" in
+    cross-seed) exe="$CROSS_SEED_BIN" ;;
+    gateway)    exe="$GATEWAY_BIN" ;;
+  esac
+  pids="$(find /proc/[0-9]*/exe -maxdepth 0 \( -lname "$exe" -o -lname "$exe (deleted)" \) -printf '%h\n' 2>/dev/null)"
+  [ -n "$pids" ] || return 1
+  echo "${pids//\/proc\//}"
+}
+
+# Stop every process of a component: SIGTERM each second until none is left, then
+# SIGKILL after 30 s. Fails if one is still there after that.
+stop_one() {
+  local i pids sig=TERM
+  for i in {1..35}; do
+    pids="$(pid_of "$1")" || return 0
+    [ "$i" -le 30 ] || sig=KILL
+    # shellcheck disable=SC2086 # one PID per word
+    kill -"$sig" $pids 2>/dev/null
+    sleep 1
+  done
+  ! pid_of "$1" >/dev/null
+}
+
+# Stop a component still running from a binary that an update replaced. One that
+# runs from the installed binary is left alone.
+stop_replaced() {
+  local pid
+  for pid in $(pid_of "$1"); do
+    case "$(readlink "/proc/${pid}/exe" 2>/dev/null)" in *" (deleted)") stop_one "$1"; return ;; esac
+  done
+}
+
+# cross-seed's data (settings, database, logs, torrents) lives in the "cross-seed"
+# shared folder, visible in Files. Prints nothing and fails if it is missing.
+data_dir() {
+  local d shares=()
+  IFS=: read -ra shares <<< "${TRIM_DATA_SHARE_PATHS:-}"
+  for d in "${shares[@]}" \
+    "/var/apps/${TRIM_APPNAME:-cross-seed}/shares/cross-seed" "/var/apps/${TRIM_APPNAME:-cross-seed}/share/cross-seed"; do
+    d="${d%/}"
+    case "$d" in */cross-seed) [ -d "$d" ] && { echo "$d"; return 0; } ;; esac
+  done
+  return 1
+}
+
+# Write stdin to a file through a temporary file in the same folder, then
+# rename it, so a symlink planted in its place is replaced, never followed.
+# Refuses a symlink; writes in place if the folder is not writable.
+safe_write() {
+  local dest="$1" tmp
+  [ -L "$dest" ] && return 1
+  tmp="$(mktemp "${dest}.XXXXXX" 2>/dev/null)" || { cat > "$dest"; return; }
+  if cat > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$dest"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# Logs are appended to: drop a symlink planted in their place.
+drop_symlinks() {
+  local f
+  for f in "$@"; do [ -L "$f" ] && rm -f "$f"; done
+  return 0
+}
+
+# Keep only the last MB of a log of more than 5 MB. Only for a stopped component:
+# a running one would go on writing to the old file. Without a temporary file the
+# log is left alone: writing in place would cut it while tail reads it.
+trim_log() {
+  local log="$1" size tmp
+  [ -f "$log" ] && [ ! -L "$log" ] && [ -w "$(dirname "$log")" ] || return 0
+  size="$(stat -c %s "$log" 2>/dev/null)"
+  [ "${size:-0}" -gt 5242880 ] || return 0
+  tmp="$(mktemp "${log}.XXXXXX" 2>/dev/null)" || return 0
+  tail -c 1048576 "$log" > "$tmp" && chmod --reference="$log" "$tmp" && mv -f "$tmp" "$log" || rm -f "$tmp"
+  return 0
+}
+
+setting() { sed -n "s/^$1=//p" "${SETTINGS}" 2>/dev/null; }
+
+port_in_use() {
+  ss -Hltn "( sport = :$1 )" 2>/dev/null | grep -q .
+}
+
+# Is a port held by something else than our gateway, on any address? One such
+# listener is enough: External access needs them all. ss shows the PID of our own
+# processes; for those of other users, the listener comes without one.
+port_taken() {
+  local gateway listeners
+  listeners="$(ss -Hltnp "( sport = :$1 )" 2>/dev/null)"
+  [ -n "$listeners" ] || return 1
+  gateway="$(pid_of gateway)" || return 0
+  grep -qvE "pid=(${gateway//$'\n'/|})," <<< "$listeners"
+}
+
+# Desktop entry: a FygoOS window through the gateway, or a new browser tab on
+# the external port. ui/config is read live by FygoOS (/var/apps_ui/<app>
+# links to target/ui). $1: the message if it cannot be written.
+write_entry() {
+  local port mode="window" open
+  port="$(setting port)"
+  [ "$(setting port_access)" = "true" ] && [ "$(setting open_mode)" = "tab" ] && mode="tab"
+  if [ "$mode" = "tab" ]; then
+    open="\"type\": \"url\", \"protocol\": \"http\", \"port\": \"$port\", \"url\": \"/app/cross-seed/\""
+  else
+    open="\"type\": \"iframe\", \"protocol\": \"\", \"gatewayPrefix\": \"/app/cross-seed\", \"gatewaySocket\": \"app.sock\", \"url\": \"/app/cross-seed/\""
+  fi
+  safe_write "${TRIM_APPDEST}/ui/config" <<JSON || fail "${1:-The desktop icon could not be updated. Save the settings of cross-seed again in System Settings, Apps, cross-seed.}"
+{
+  ".url": {
+    "cross-seed.main": {
+      "title": "cross-seed",
+      "icon": "images/icon_{0}.png",
+      $open,
+      "allUsers": false,
+      "control": { "accessPerm": "readonly" }
+    }
+  }
+}
+JSON
+}
+
+# Save the wizard values for the gateway, which re-reads them every 5 s, then
+# update the desktop entry.
+write_settings() {
+  local access="false" port="${wizard_port:-$(setting port)}" mode="window"
+  port="${port:-2468}"
+  [ "${wizard_port_access:-false}" = "true" ] && access="true"
+  [ "${wizard_open_mode:-$(setting open_mode)}" = "tab" ] && mode="tab"
+  case "$port" in
+    *[!0-9]*) fail "The port must be a number between 1024 and 65535." ;;
+  esac
+  [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] \
+    || fail "The port must be a number between 1024 and 65535."
+  [ "$port" -ne "$CROSS_SEED_PORT" ] || fail "Port $CROSS_SEED_PORT is used internally by cross-seed. Choose another one."
+  port_taken "$port" && fail "Port $port is already used on the NAS. Choose another one."
+
+  mkdir -p "${TRIM_PKGVAR}" \
+    && printf 'port_access=%s\nport=%s\nopen_mode=%s\n' "$access" "$port" "$mode" | safe_write "${SETTINGS}" \
+    || fail "Settings not saved: cannot write ${SETTINGS}. Check that the NAS has free space, then save again."
+  write_entry "Settings saved, but the desktop icon could not be updated. Check that the NAS has free space, then save again in System Settings, Apps, cross-seed."
+}

@@ -1,0 +1,104 @@
+#!/bin/bash
+. "$(dirname "$0")/common"
+
+# Does cross-seed answer? This address needs no login.
+cross_seed_ready() {
+  [ "$(curl -s -m 5 --noproxy '*' "http://127.0.0.1:${CROSS_SEED_PORT}/app/cross-seed/api/ping" 2>/dev/null)" = OK ]
+}
+
+# Wait for the lock (descriptor 9) that a start or a stop holds, $1 seconds at
+# most. It ends with this script: the programs do not inherit it.
+lock() {
+  drop_symlinks "${TRIM_PKGVAR}/start.lock"
+  { exec 9> "${TRIM_PKGVAR}/start.lock"; } 2>/dev/null || return 2
+  flock -w "$1" 9
+}
+
+start_cross_seed() {
+  pid_of cross-seed >/dev/null && return 0
+  port_in_use "$CROSS_SEED_PORT" && fail "Port $CROSS_SEED_PORT is taken by another app and cross-seed needs it. Stop that app or restart the NAS, then start cross-seed again."
+  # No start on another folder: cross-seed would be empty, and its first visitor
+  # could create the account. cross-seed is not running here, its gateway may be.
+  local data
+  data="$(data_dir)" || {
+    stop_one gateway
+    fail 'The cross-seed shared folder is missing. Check that its disk or volume is back and that the folder is still named "cross-seed", then start cross-seed again.'
+  }
+  [ -w "$data" ] || fail "cross-seed cannot write to its shared folder ($data). Check the permissions of the folder and that its disk is not read-only, then start cross-seed again."
+  # The data holds passwords and API keys: only cross-seed's user can read it.
+  # NODE_ENV=production would restrict the login cookie to HTTPS.
+  # libatomic is not part of FygoOS: the package brings it, for cross-seed only.
+  (
+    umask 077
+    cd "$data" || exit 1
+    exec env -u NODE_ENV CONFIG_DIR="$data" LD_LIBRARY_PATH="${TRIM_APPDEST}/lib-$(arch)" \
+      nohup "$CROSS_SEED_BIN" daemon --host 127.0.0.1 --port "$CROSS_SEED_PORT" \
+      --base-path /app/cross-seed >> "${TRIM_PKGVAR}/cross-seed.out" 2>&1 9>&-
+  ) &
+  local pid=$! # still bash or nohup for a moment: pid_of cannot see it yet
+  local max="${CROSS_SEED_START_WAIT:-60}"
+  [ "$max" -gt 0 ] 2>/dev/null || max=60
+  # The exit code says nothing: cross-seed exits with 0 when its port is taken.
+  for _ in $(seq 1 "$max"); do
+    kill -0 "$pid" 2>/dev/null || break
+    cross_seed_ready && pid_of cross-seed >/dev/null && return 0
+    sleep 1
+  done
+  # Still alive: a long start (database migration, slow NAS). The gateway shows
+  # its waiting message until cross-seed answers.
+  pid_of cross-seed >/dev/null && return 0
+  fail "cross-seed stopped while starting. To find out why, see the logs folder in the cross-seed shared folder and ${TRIM_PKGVAR}/cross-seed.out."
+}
+
+start_gateway() {
+  pid_of gateway >/dev/null && return 0
+  rm -f "${TRIM_APPDEST}/app.sock" # left behind by a gateway that was killed
+  nohup "$GATEWAY_BIN" -socket "${TRIM_APPDEST}/app.sock" \
+    -prefix /app/cross-seed -target "127.0.0.1:${CROSS_SEED_PORT}" -settings "${SETTINGS}" \
+    -csp enforce -theme -theme-storage cross-seed-ui-theme=system \
+    -unavailable "cross-seed is not answering yet: if this lasts, stop and start it in the App Center." \
+    >> "${TRIM_PKGVAR}/gateway.log" 2>&1 9>&- &
+  local pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -S "${TRIM_APPDEST}/app.sock" ] && pid_of gateway >/dev/null && return 0
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  fail "cross-seed cannot be opened: its gateway did not start. Stop and start cross-seed in the App Center. If it happens again, see ${TRIM_PKGVAR}/gateway.log."
+}
+
+case "$1" in
+  start)
+    [ -n "$(arch)" ] || fail "Unsupported architecture: $(uname -m)."
+    mkdir -p "${TRIM_PKGVAR}"
+    drop_symlinks "${TRIM_PKGVAR}/gateway.log" "${TRIM_PKGVAR}/cross-seed.out"
+    # One start at a time: two at once could both see no cross-seed running.
+    lock 120
+    case $? in
+      0) ;;
+      1) fail "cross-seed is already starting or stopping. Wait a minute, then try again." ;;
+      *) fail "Cannot write in ${TRIM_PKGVAR}. Check that the NAS has free space, then start cross-seed again." ;;
+    esac
+    stop_replaced gateway
+    stop_replaced cross-seed
+    pid_of cross-seed >/dev/null || trim_log "${TRIM_PKGVAR}/cross-seed.out"
+    pid_of gateway >/dev/null || trim_log "${TRIM_PKGVAR}/gateway.log"
+    start_cross_seed
+    start_gateway
+    ;;
+  stop)
+    # A start that is just beginning has no process to stop yet: let it go on for
+    # a moment. After that its processes exist, stop them even without the lock.
+    lock 10
+    stopped=yes
+    stop_one gateway || stopped=no
+    stop_one cross-seed || stopped=no
+    [ "$stopped" = yes ] || fail "cross-seed is still running and cannot be stopped. Restart the NAS."
+    ;;
+  status)
+    pid_of cross-seed >/dev/null && pid_of gateway >/dev/null && exit 0
+    exit 3
+    ;;
+  *) fail "Unknown command: $1" ;;
+esac
+exit 0

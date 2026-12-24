@@ -1,0 +1,9 @@
+#!/bin/bash
+. "$(dirname "$0")/common"
+# A process that the previous version of the package could not stop still runs the
+# old binary and holds the port.
+stop_replaced gateway
+stop_replaced cross-seed
+# A new package brings the default desktop entry: restore the user's choice.
+[ -f "${SETTINGS}" ] && write_entry
+exit 0
