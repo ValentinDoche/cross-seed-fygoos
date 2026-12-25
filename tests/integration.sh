@@ -94,6 +94,7 @@ mkdir -p "$W/pkg" "$W/app" "$W/var" "$W/home" "$W/tmp" "$W/share/$SHARE"
 tar -xzf "$PKG" -C "$W/pkg" && tar -xzf "$W/pkg/app.tgz" -C "$W/app" || { echo "FAIL cannot extract $PKG"; exit 1; }
 export TRIM_APPDEST="$W/app" TRIM_PKGVAR="$W/var" TRIM_TEMP_LOGFILE="$W/err" TRIM_APPNAME="$APP"
 export TRIM_DATA_SHARE_PATHS="$W/share/$SHARE"
+unset TRIM_APP_STATUS # set only for the upgrade
 export HOME="$W/home" TMPDIR="$W/tmp" # to see what is written there
 data="$W/share/$SHARE"
 read -r lan _ <<< "$(hostname -I)"
@@ -495,19 +496,27 @@ unset CROSS_SEED_START_WAIT
 mv -f "$W/cross-seed.real" "$bin"
 
 # ---- Upgrade from 7.0.0-1, with a browser tab saved ----
+# In the order of FygoOS: install_callback runs too, without the form values.
 printf 'port_access=true\nport=%s\nopen_mode=tab\n' "$PORT2" > "$W/var/settings"
 cp -p "$W/var/settings" "$W/settings.old"
 state_of() { stat -c '%i %s %a %Y' "$1"; }
 before="$(state_of "$W/var/settings")"
-check "upgrade" 0 "$(cmd upgrade_callback)"
-check "upgrade: settings file identical" yes "$(yes_no cmp "$W/settings.old" "$W/var/settings")"
-check "upgrade: settings file not rewritten" "$before" "$(state_of "$W/var/settings")"
+for f in install_callback upgrade_callback; do
+  check "upgrade, $f" 0 "$(TRIM_APP_STATUS=UPGRADE cmd "$f")"
+  check "upgrade, $f: settings file identical" yes "$(yes_no cmp "$W/settings.old" "$W/var/settings")"
+  check "upgrade, $f: settings file not rewritten" "$before" "$(state_of "$W/var/settings")"
+done
 check "upgrade: desktop entry of the package" yes "$(entry_kept)"
-check "upgrade, then a form without values" 0 "$(wizard_port_access=true cmd config_callback)"
-check "upgrade, then a form without values: access and port kept, tab choice gone" "port_access=true port=$PORT2 " "$(saved)"
+check "upgrade: start" 0 "$(cmd main start)"
+check "upgrade: External access kept, LAN open" 200 "$(wait_code 200 code "http://$lan:$PORT2$PREFIX/api/ping")"
+check "upgrade: stop" 0 "$(cmd main stop)"
+check "upgrade, then a form that sends only the access" 0 "$(wizard_port_access=true cmd config_callback)"
+check "upgrade, then a form that sends only the access: port kept, tab choice gone" "port_access=true port=$PORT2 " "$(saved)"
 rm -f "$W/var/settings"
-check "upgrade, no settings" 0 "$(cmd upgrade_callback)"
-check "upgrade, no settings: none written" no "$(yes_no test -e "$W/var/settings")"
+check "upgrade, no settings, upgrade_callback" 0 "$(TRIM_APP_STATUS=UPGRADE cmd upgrade_callback)"
+check "upgrade, no settings, upgrade_callback: none written" no "$(yes_no test -e "$W/var/settings")"
+check "upgrade, no settings, install_callback" 0 "$(TRIM_APP_STATUS=UPGRADE cmd install_callback)"
+check "upgrade, no settings, install_callback: default settings" "port_access=false port=2468 " "$(saved)"
 check "upgrade, no settings: desktop entry of the package" yes "$(entry_kept)"
 
 # ---- Uninstall: keep or delete the data ----
