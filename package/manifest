@@ -13,4 +13,4 @@ desktop_applaunchname=cross-seed.main
 checkport=false
 ctl_stop=true
 disable_authorization_path=false
-changelog=cross-seed 7.0.0-34 (pre-release). Fixes: Removed the setting Desktop icon opens, which could have no effect. The icon always opens a FygoOS window.
+changelog=cross-seed 7.0.0-34 (pre-release). Fixes: Removed the setting Desktop icon opens, which could have no effect: the icon always opens a FygoOS window. An update no longer turns External access off.
