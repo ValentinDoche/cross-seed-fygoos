@@ -102,7 +102,8 @@ cmd() { bash "$W/pkg/cmd/$1" "${@:2}" >/dev/null 2>&1; echo $?; }
 alive() { yes_no kill -0 "$1"; }
 pids() { (. "$W/pkg/cmd/common"; pid_of "$1") | tr '\n' ' ' | sed 's/ $//'; }
 saved() { tr '\n' ' ' < "$W/var/settings"; }
-entry() { grep -oE '"(type|port)": "[^"]*"' "$W/app/ui/config" | tr -d '"' | tr '\n' ' '; }
+# No script may change the desktop entry: is it still the file of the package?
+entry_kept() { yes_no cmp "$W/entry.package" "$W/app/ui/config"; }
 message() { cat "$W/err" 2>/dev/null; }
 env_of() { tr '\0' '\n' < "/proc/$1/environ" | sed -n "s/^$2=//p"; }
 
@@ -164,7 +165,7 @@ for f in pkg/wizard/install pkg/wizard/config pkg/wizard/uninstall pkg/config/pr
 done
 fields() { grep -oE '"field": *"[^"]*"' "$W/pkg/wizard/$1" | sed 's/.*"\([^"]*\)"$/\1/' | sort | tr '\n' ' '; }
 check "install form: fields" "wizard_port wizard_port_access " "$(fields install)"
-check "config form: fields" "wizard_open_mode wizard_port wizard_port_access " "$(fields config)"
+check "config form: fields" "wizard_port wizard_port_access " "$(fields config)"
 check "uninstall form: fields" "wizard_delete_data " "$(fields uninstall)"
 check "uninstall form keeps the data by default" 1 "$(grep -c '"initValue": "false"' "$W/pkg/wizard/uninstall")"
 # FygoOS shows a switch with the string "false" as on.
@@ -176,15 +177,17 @@ check "runs as the package user" 1 "$(grep -c '"run-as": "package"' "$W/pkg/conf
 bin="$(. "$W/pkg/cmd/common"; echo "$CROSS_SEED_BIN")"
 gw="$(. "$W/pkg/cmd/common"; echo "$GATEWAY_BIN")"
 cp "$W/app/ui/config" "$W/entry.package"
+entry() { sed -n "s/^ *\"$1\": \"\([^\"]*\)\",*$/\1/p" "$W/entry.package"; }
+check "desktop entry: a window through the gateway" "iframe $PREFIX app\.sock $PREFIX/" "$(entry type) $(entry gatewayPrefix) $(entry gatewaySocket) $(entry url)"
+snapshot() { find "$W/pkg" "$W/app" -type f -printf '%P %s %m %T@\n' | sort; }
+snapshot > "$W/files.before"
 
 # ---- Install and first start ----
 check "install with the default values" 0 "$(cmd install_callback)"
-check "default settings" "port_access=false port=2468 open_mode=window " "$(saved)"
+check "default settings" "port_access=false port=2468 " "$(saved)"
 check "install" 0 "$(wizard_port=$PORT wizard_port_access=false cmd install_callback)"
-check "settings saved" "port_access=false port=$PORT open_mode=window " "$(saved)"
+check "settings saved" "port_access=false port=$PORT " "$(saved)"
 check "status before the first start" 3 "$(cmd main status)"
-snapshot() { find "$W/pkg" "$W/app" -type f ! -path "$W/app/ui/config" -printf '%P %s %m %T@\n' | sort; }
-snapshot > "$W/files.before"
 
 # Two starts at once: cross-seed itself does not prevent two on the same data.
 # NODE_ENV=production in the environment would break the login over HTTP.
@@ -226,7 +229,6 @@ check "data in the shared folder" "$data" "$(env_of "$spid" CONFIG_DIR)"
 check "NODE_ENV removed" "" "$(env_of "$spid" NODE_ENV)"
 check "libatomic comes from the package" 1 "$(grep -oE '/[^ ]*libatomic\.so[^ ]*' "/proc/$spid/maps" | sort -u | grep -cxF "$W/app/lib-${bin##*-}/libatomic.so.1")"
 check "LD_LIBRARY_PATH is not given to the gateway" "" "$(env_of "$gpid" LD_LIBRARY_PATH)"
-check "desktop entry is a window" "type: iframe " "$(entry)"
 
 # ---- Account, with throwaway values that are never printed ----
 random() { head -c 30 /dev/urandom | base64 | tr -d '+/=\n'; }
@@ -265,39 +267,36 @@ check "the login is in the logs" yes "$(yes_no grep -rqF 'User logged in: tester
 no_secret() { grep -rlFf "$W/secrets" "$data/logs" "$W/var" | wc -l; }
 check "no password, session or API key in the logs" 0 "$(no_secret)"
 
-# ---- External access, port, desktop entry ----
-check "External access on, new browser tab" 0 "$(wizard_port=$PORT wizard_port_access=true wizard_open_mode=tab cmd config_callback)"
+# ---- External access, port ----
+check "External access on" 0 "$(wizard_port=$PORT wizard_port_access=true cmd config_callback)"
 check "LAN open" 200 "$(wait_code 200 code "http://$lan:$PORT$PREFIX/api/ping")"
 check "the gateway listens on all addresses" "(\*|0\.0\.0\.0):$PORT " "$(addresses "$PORT")"
 check "cross-seed still listens on 127.0.0.1 only" "127\.0\.0\.1:$INNER " "$(addresses "$INNER")"
 check "page through the LAN" 200 "$(page "http://$lan:$PORT$PREFIX/")"
-check "desktop entry is a tab" "type: url port: $PORT " "$(entry)"
-check "desktop entry is valid JSON" V "$(json "$W/app/ui/config")"
 
-check "port change" 0 "$(wizard_port=$PORT2 wizard_port_access=true wizard_open_mode=tab cmd config_callback)"
+check "port change" 0 "$(wizard_port=$PORT2 wizard_port_access=true cmd config_callback)"
 check "the new port answers" 200 "$(wait_code 200 code "http://127.0.0.1:$PORT2$PREFIX/api/ping")"
 check "the old port is closed" "000 no" "$(wait_code 000 code "http://127.0.0.1:$PORT$PREFIX/api/ping") $(listening "$PORT")"
-check "desktop entry has the new port" "type: url port: $PORT2 " "$(entry)"
 
-check "External access off, port changed back" 0 "$(wizard_port=$PORT wizard_port_access=false wizard_open_mode=tab cmd config_callback)"
+check "External access off, port changed back" 0 "$(wizard_port=$PORT wizard_port_access=false cmd config_callback)"
 check "localhost port answers" 200 "$(wait_code 200 code "http://127.0.0.1:$PORT$PREFIX/api/ping")"
 check "LAN closed again" 000 "$(code "http://$lan:$PORT$PREFIX/api/ping")"
 check "the gateway listens on 127.0.0.1 only" "127\.0\.0\.1:$PORT " "$(addresses "$PORT")"
-check "desktop entry back to window" "type: iframe " "$(entry)"
-check "the choice of a tab stays saved" "port_access=false port=$PORT open_mode=tab " "$(saved)"
 check "a form without values" 0 "$(cmd config_callback)"
-check "a form without values: port and mode kept" "port_access=false port=$PORT open_mode=tab " "$(saved)"
-check "FygoOS window" 0 "$(wizard_port=$PORT wizard_port_access=true wizard_open_mode=window cmd config_callback)"
-check "FygoOS window with External access" "type: iframe " "$(entry)"
-check "External access off again" 0 "$(wizard_port=$PORT wizard_port_access=false wizard_open_mode=window cmd config_callback)"
+check "a form without values: port kept" "port_access=false port=$PORT " "$(saved)"
+# 7.0.0-1 had a choice between a window and a browser tab.
+check "a form that still sends the tab choice" 0 "$(wizard_port=$PORT wizard_port_access=true wizard_open_mode=tab cmd config_callback)"
+check "tab choice sent: not saved" "port_access=true port=$PORT " "$(saved)"
+check "tab choice sent: desktop entry of the package" yes "$(entry_kept)"
+check "External access off again" 0 "$(wizard_port=$PORT wizard_port_access=false cmd config_callback)"
 
 other_start "$BUSY"
 before="$(saved)"
 refused() { # port, message
   rm -f "$W/err"
-  check "port $1 refused" 1 "$(wizard_port=$1 wizard_port_access=true wizard_open_mode=tab cmd config_callback)"
+  check "port $1 refused" 1 "$(wizard_port=$1 wizard_port_access=true cmd config_callback)"
   check "port $1: reason" "$2" "$(message)"
-  check "port $1: settings and desktop entry kept" "$before type: iframe " "$(saved) $(entry)"
+  check "port $1: settings and desktop entry kept" "$before yes" "$(saved) $(entry_kept)"
 }
 range='The port must be a number between 1024 and 65535\.'
 for p in 80 1023 65536 99999999999999999999 12a -1; do refused "$p" "$range"; done
@@ -495,26 +494,21 @@ rm -f "$W/target" "$W/var/cross-seed.out" "$W/var/gateway.log"
 unset CROSS_SEED_START_WAIT
 mv -f "$W/cross-seed.real" "$bin"
 
-# ---- Upgrade: the package brings its own desktop entry, upgrade_callback puts
-# the user's one back ----
-upgrade() { # name, desktop entry of the package, expected entry
-  local before; before="$(saved)"
-  cp "$2" "$W/app/ui/config"
-  check "upgrade, $1" 0 "$(cmd upgrade_callback)"
-  check "upgrade, $1: desktop entry" "$3" "$(entry)"
-  check "upgrade, $1: settings kept" "$before" "$(saved)"
-}
-check "new browser tab saved" 0 "$(wizard_port=$PORT wizard_port_access=true wizard_open_mode=tab cmd config_callback)"
-cp "$W/app/ui/config" "$W/entry.tab"
-upgrade "tab" "$W/entry.package" "type: url port: $PORT "
-# The mode stays saved without External access, but only a window can work.
-check "External access off saved" 0 "$(wizard_port=$PORT wizard_port_access=false cmd config_callback)"
-upgrade "External access off" "$W/entry.tab" "type: iframe "
-mv "$W/var/settings" "$W/settings.bak"
-cp "$W/entry.package" "$W/app/ui/config"
+# ---- Upgrade from 7.0.0-1, with a browser tab saved ----
+printf 'port_access=true\nport=%s\nopen_mode=tab\n' "$PORT2" > "$W/var/settings"
+cp -p "$W/var/settings" "$W/settings.old"
+state_of() { stat -c '%i %s %a %Y' "$1"; }
+before="$(state_of "$W/var/settings")"
+check "upgrade" 0 "$(cmd upgrade_callback)"
+check "upgrade: settings file identical" yes "$(yes_no cmp "$W/settings.old" "$W/var/settings")"
+check "upgrade: settings file not rewritten" "$before" "$(state_of "$W/var/settings")"
+check "upgrade: desktop entry of the package" yes "$(entry_kept)"
+check "upgrade, then a form without values" 0 "$(wizard_port_access=true cmd config_callback)"
+check "upgrade, then a form without values: access and port kept, tab choice gone" "port_access=true port=$PORT2 " "$(saved)"
+rm -f "$W/var/settings"
 check "upgrade, no settings" 0 "$(cmd upgrade_callback)"
-check "upgrade, no settings: desktop entry of the package" yes "$(yes_no cmp -s "$W/entry.package" "$W/app/ui/config")"
-mv "$W/settings.bak" "$W/var/settings"
+check "upgrade, no settings: none written" no "$(yes_no test -e "$W/var/settings")"
+check "upgrade, no settings: desktop entry of the package" yes "$(entry_kept)"
 
 # ---- Uninstall: keep or delete the data ----
 # The script only deletes in /vol<n> and /var/apps. The deletions are tested on a

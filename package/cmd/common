@@ -119,40 +119,11 @@ port_taken() {
   grep -qvE "pid=(${gateway//$'\n'/|})," <<< "$listeners"
 }
 
-# Desktop entry: a FygoOS window through the gateway, or a new browser tab on
-# the external port. ui/config is read live by FygoOS (/var/apps_ui/<app>
-# links to target/ui). $1: the message if it cannot be written.
-write_entry() {
-  local port mode="window" open
-  port="$(setting port)"
-  [ "$(setting port_access)" = "true" ] && [ "$(setting open_mode)" = "tab" ] && mode="tab"
-  if [ "$mode" = "tab" ]; then
-    open="\"type\": \"url\", \"protocol\": \"http\", \"port\": \"$port\", \"url\": \"/app/cross-seed/\""
-  else
-    open="\"type\": \"iframe\", \"protocol\": \"\", \"gatewayPrefix\": \"/app/cross-seed\", \"gatewaySocket\": \"app.sock\", \"url\": \"/app/cross-seed/\""
-  fi
-  safe_write "${TRIM_APPDEST}/ui/config" <<JSON || fail "${1:-The desktop icon could not be updated. Save the settings of cross-seed again in System Settings, Apps, cross-seed.}"
-{
-  ".url": {
-    "cross-seed.main": {
-      "title": "cross-seed",
-      "icon": "images/icon_{0}.png",
-      $open,
-      "allUsers": false,
-      "control": { "accessPerm": "readonly" }
-    }
-  }
-}
-JSON
-}
-
-# Save the wizard values for the gateway, which re-reads them every 5 s, then
-# update the desktop entry.
+# Save the wizard values for the gateway, which re-reads them every 5 s.
 write_settings() {
-  local access="false" port="${wizard_port:-$(setting port)}" mode="window"
+  local access="false" port="${wizard_port:-$(setting port)}"
   port="${port:-2468}"
   [ "${wizard_port_access:-false}" = "true" ] && access="true"
-  [ "${wizard_open_mode:-$(setting open_mode)}" = "tab" ] && mode="tab"
   case "$port" in
     *[!0-9]*) fail "The port must be a number between 1024 and 65535." ;;
   esac
@@ -162,7 +133,6 @@ write_settings() {
   port_taken "$port" && fail "Port $port is already used on the NAS. Choose another one."
 
   mkdir -p "${TRIM_PKGVAR}" \
-    && printf 'port_access=%s\nport=%s\nopen_mode=%s\n' "$access" "$port" "$mode" | safe_write "${SETTINGS}" \
+    && printf 'port_access=%s\nport=%s\n' "$access" "$port" | safe_write "${SETTINGS}" \
     || fail "Settings not saved: cannot write ${SETTINGS}. Check that the NAS has free space, then save again."
-  write_entry "Settings saved, but the desktop icon could not be updated. Check that the NAS has free space, then save again in System Settings, Apps, cross-seed."
 }

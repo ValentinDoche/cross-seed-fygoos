@@ -109,24 +109,21 @@ To open cross-seed from other devices, create your account first. Then go to **A
   </tr>
 </table>
 
-### Other settings
+### Port
 
-You find these in the same place, **App Center → Installed → cross-seed → App Settings**, then **Settings → Edit**:
-
-- **Port**: 2468 by default. Change it if another app already uses it.
-- **Desktop icon opens**: a FygoOS window, or a new browser tab. The tab only works with External access on.
+The port is 2468 by default. If another app already uses it, change it in the same place: **App Center → Installed → cross-seed → App Settings**, then **Settings → Edit**.
 
 ### Security
 
 - The `cross-seed` shared folder contains the settings, the logs and the saved torrents, with passwords and API keys. Do not share it with other users.
 - Port 2468 uses HTTP, without encryption. To use cross-seed from the internet, put a reverse proxy with HTTPS in front of it.
-- The FygoOS window shares its address with FygoOS, so a security flaw in cross-seed could reach your FygoOS session. Opening cross-seed in a new browser tab lowers this risk, but does not remove it. The tab needs External access on.
+- The FygoOS window shares its address with FygoOS, so a security flaw in cross-seed could reach your FygoOS session. Opening `http://<NAS IP>:2468` in a browser, with External access on, instead of the icon lowers this risk, but does not remove it.
 
 ## Updates
 
 Updates are not automatic. Download the new `cross-seed.fpk` from the [latest release](../../releases/latest) and install it the same way, over the old one: your data stays.
 
-The package has its own version number: package 7.0.0-1 contains cross-seed 7.0.0-34. The release notes say which cross-seed version is inside.
+The package has its own version number: package 7.0.0-2 contains cross-seed 7.0.0-34. The release notes say which cross-seed version is inside.
 
 To be told about new versions, choose **Watch → Custom → Releases** at the top of this page on GitHub.
 

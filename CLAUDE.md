@@ -33,7 +33,7 @@ cross-seed for FygoOS (fnOS): finds matching torrents on other trackers for the 
 
 ## Manifest
 
-- `appname=cross-seed`, `version=<cross-seed x.y.z>-<r>` (currently `7.0.0-1`). The upstream build number of a pre-release is only in `build.sh` (`CROSS_SEED_VERSION`, currently `7.0.0-34`), which checks that `x.y.z` is the same.
+- `appname=cross-seed`, `version=<cross-seed x.y.z>-<r>` (currently `7.0.0-2`). The upstream build number of a pre-release is only in `build.sh` (`CROSS_SEED_VERSION`, currently `7.0.0-34`), which checks that `x.y.z` is the same.
 - `maintainer=cross-seed`, `maintainer_url=https://www.cross-seed.org`, `distributor=ValentinD`.
 - `checkport=false`, no `service_port`, `ctl_stop=true`, `platform=all` (one package, ARM64 + x86-64 programs), `disable_authorization_path=false`.
 - `desc`: one sentence, the pre-release notice with the upstream version (update it with `CROSS_SEED_VERSION`, remove it with the first stable version), the "Package repository" link. `changelog`: one line, 250 characters at most.
@@ -45,14 +45,14 @@ cross-seed for FygoOS (fnOS): finds matching torrents on other trackers for the 
 - `tools/debfile.py` extracts one file of a `.deb` with Python alone, so that the build is the same on a runner and on Windows (no `dpkg-deb`, no `ar`).
 - Every download is pinned by SHA-256 in `build.sh`: update the hashes with the version. Debian removes old versions from its pool: if a `.deb` answers 404, take the current one of bookworm, or the same one from snapshot.debian.org.
 
-## Access: socket, port, External access, Window / New tab
+## Access: socket, port, External access
 
 - cross-seed listens on `127.0.0.1:42468` with base path `/app/cross-seed` (`daemon --host --port --base-path`). The gateway (gateway-fygoos command, pinned in `src/go.mod`) listens on `${TRIM_APPDEST}/app.sock` and on the chosen port (default 2468): `127.0.0.1` when External access is off, all addresses otherwise. Settings re-read every 5 s.
 - Gateway flags: `-csp enforce`, `-theme -theme-storage cross-seed-ui-theme=system` (the UI keeps its theme in localStorage under that key), `-unavailable`.
 - Ready when `/app/cross-seed/api/ping` answers `OK` (no login) and our process is alive. The pages of the UI answer 200 only with `Accept: text/html`, 404 with `Accept: */*` (plain `curl`).
 - `NODE_ENV` is removed from the environment: with `production` the session cookie is `Secure` and the login fails over HTTP.
-- `$TRIM_PKGVAR/settings`: `port_access=`, `port=`, `open_mode=window|tab`, written by `write_settings` (`cmd/common`) from `install_callback` and `config_callback`. Port checked: 1024-65535, not 42468, refused as soon as one listener on it is not our gateway (`port_taken`).
-- `write_entry` rewrites `${TRIM_APPDEST}/ui/config`: gateway iframe (`gatewayPrefix=/app/cross-seed`, `gatewaySocket=app.sock`) or, with External access + `open_mode=tab`, `"type":"url","protocol":"http","port":"<port>"`. `upgrade_callback` calls it again, after stopping what still runs a replaced binary.
+- `$TRIM_PKGVAR/settings`: `port_access=` and `port=`, written by `write_settings` (`cmd/common`) from `install_callback` and `config_callback`. Port checked: 1024-65535, not 42468, refused as soon as one listener on it is not our gateway (`port_taken`).
+- `ui/config` is the packaged window entry (gateway iframe: `gatewayPrefix=/app/cross-seed`, `gatewaySocket=app.sock`) and no script rewrites it: FygoOS stores the entry at install or update and does not read `ui/config` again afterwards (seen on FygoOS 1.2.1202 with Sonarr, sonarr-fygoos issue 3). `upgrade_callback` stops what still runs a replaced binary and leaves the settings file untouched (the FygoOS test compares it before and after an upgrade): a leftover `open_mode=` line of 7.0.0-1 is ignored, and goes away at the next save.
 - Admin-only desktop entry (`allUsers:false`, `accessPerm:readonly`). This only hides the icon: whether another FygoOS user can open the URL is not tested. The gateway socket is 0666, and ports 2468 and 42468 on `127.0.0.1` do not check the user: any program or user on the NAS reaches cross-seed, whose own login is the only protection.
 
 ## Processes
@@ -66,7 +66,7 @@ cross-seed for FygoOS (fnOS): finds matching torrents on other trackers for the 
 
 - No empty form (`[]`): FygoOS 1.2.1010 refuses the package. A switch that is off has no `initValue`: FygoOS shows the string `"false"` as on, and refuses a JSON boolean.
 - `wizard/install`: `tips` (create the account within 5 minutes, or stop and start), switch `wizard_port_access`, text `wizard_port`. No account field.
-- `wizard/config`: `wizard_port`, switch `wizard_port_access`, radio `wizard_open_mode` "Desktop icon opens".
+- `wizard/config`: `wizard_port`, switch `wizard_port_access`.
 - `wizard/uninstall`: radio `wizard_delete_data`, keep (default) or delete.
 - Short plain helpText, no HTML entities. Never the word "failed": the FygoOS test reads it as a failed install.
 
